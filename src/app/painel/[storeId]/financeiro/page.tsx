@@ -49,7 +49,7 @@ export default async function FinanceiroPage({
           amount: t.amount,
           date: new Date(t.date),
           commission: t.commission?.amount,
-          skip: t.source === "commission",
+          skip: t.source === "commission" || !!t.pending,
         })),
       stock: [],
       customers: [],

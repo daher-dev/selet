@@ -16,7 +16,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
-import type { FinanceTx } from "@/lib/types";
+import { PAY_METHODS, type FinanceTx, type PayMethod } from "@/lib/types";
 import { PALETTE, financeCategoriesFor, type FinanceCategoryDef } from "@/lib/stock-settings";
 import { FinanceCategoryDialog } from "@/components/settings-dialogs";
 import { useCategoryLabels, useFinanceSettings } from "@/components/finance-settings-context";
@@ -25,9 +25,18 @@ import { cn } from "@/lib/utils";
 import {
   createManualTxAction,
   deleteManualTxAction,
+  updateLinkedTxDateAction,
   updateManualTxAction,
 } from "@/actions/finance";
-import { dayMonth, monthNameOnly, todayDateInput } from "./finance-shared";
+import {
+  PAY_METHOD_LABELS,
+  competenciaLabel,
+  dayMonth,
+  monthNameOnly,
+  todayDateInput,
+} from "./finance-shared";
+import { isoToDateInput } from "@/lib/timezone";
+import { MonthPicker } from "@/components/ui/date-picker";
 import { TxAmount, TxIcon } from "./tx-visuals";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -88,7 +97,9 @@ export function ManualTxSheet({
           {editingTx && (
             <SheetDescription className="text-[12px] text-ink-faint">
               {isLinked
-                ? "Gerado automaticamente · somente leitura"
+                ? editingTx.source === "commission" || editingTx.source === "stock"
+                  ? "Gerado automaticamente · só a data muda aqui"
+                  : "Gerado automaticamente · somente leitura"
                 : `Avulso · criado em ${dayMonth(editingTx.date)}${
                     editingTx.createdBy ? ` por ${editingTx.createdBy}` : ""
                   }`}
@@ -96,7 +107,12 @@ export function ManualTxSheet({
           )}
         </SheetHeader>
         {open && isLinked && editingTx && (
-          <LinkedTxView storeId={storeId} tx={editingTx} stockItemNames={stockItemNames} />
+          <LinkedTxView
+            storeId={storeId}
+            tx={editingTx}
+            stockItemNames={stockItemNames}
+            onClose={() => onOpenChange(false)}
+          />
         )}
         {open && !isLinked && (
           <ManualTxForm
@@ -107,6 +123,43 @@ export function ManualTxSheet({
         )}
       </SheetContent>
     </Sheet>
+  );
+}
+
+/**
+ * Pill segmented control (same look as the Entrada/Saída toggle). Clicking the
+ * selected option again calls onChange with it, so optional fields can clear.
+ */
+export function Segmented({
+  label,
+  value,
+  onChange,
+  options,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  options: { value: string; label: string }[];
+}) {
+  return (
+    <div role="group" aria-label={label} className="flex h-11 gap-1 rounded-[11px] bg-[#F3F7F1] p-1">
+      {options.map((opt) => (
+        <button
+          key={opt.value}
+          type="button"
+          aria-pressed={value === opt.value}
+          onClick={() => onChange(opt.value)}
+          className={cn(
+            "flex flex-1 items-center justify-center rounded-lg text-[13px] transition-colors",
+            value === opt.value
+              ? "bg-white font-bold text-ink shadow-[0_1px_3px_rgba(21,40,30,.12)]"
+              : "font-semibold text-ink-faint hover:text-ink-soft",
+          )}
+        >
+          {opt.label}
+        </button>
+      ))}
+    </div>
   );
 }
 
@@ -135,7 +188,13 @@ function ManualTxForm({
     editingTx ? editingTx.date.slice(0, 10) : todayDateInput(),
   );
   const [note, setNote] = useState(editingTx?.note ?? "");
+  const [isPending, setIsPending] = useState(editingTx?.pending === true);
+  // null = follows the Data month (only a hand-picked month is stored).
+  const [competence, setCompetence] = useState<string | null>(editingTx?.competence ?? null);
+  const [payMethod, setPayMethod] = useState<PayMethod | undefined>(editingTx?.payMethod);
   const [pending, startTransition] = useTransition();
+  const dateMonth = date.slice(0, 7);
+  const effectiveCompetence = competence ?? dateMonth;
 
   function submit() {
     let amountCentavos: number;
@@ -154,6 +213,9 @@ function ManualTxForm({
         direction,
         date: new Date(`${date}T12:00:00Z`).toISOString(),
         note: note.trim() || undefined,
+        competence: effectiveCompetence !== dateMonth ? effectiveCompetence : undefined,
+        pending: isPending || undefined,
+        payMethod,
       };
       const result = editingTx
         ? await updateManualTxAction(editingTx.id, data)
@@ -244,7 +306,24 @@ function ManualTxForm({
             </div>
           </div>
           <div className="space-y-1.5">
-            <Label className={FIELD_LABEL} htmlFor="tx-date">Data</Label>
+            <Label className={FIELD_LABEL}>Situação</Label>
+            <Segmented
+              label="Situação"
+              value={isPending ? "pendente" : "pago"}
+              onChange={(v) => setIsPending(v === "pendente")}
+              options={[
+                { value: "pago", label: "Pago" },
+                { value: "pendente", label: "Pendente" },
+              ]}
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <div className="space-y-1.5">
+            <Label className={FIELD_LABEL} htmlFor="tx-date">
+              {isPending ? "Vencimento" : "Data"}
+            </Label>
             <Input
               id="tx-date"
               type="date"
@@ -253,6 +332,51 @@ function ManualTxForm({
               className={FIELD_INPUT}
             />
           </div>
+          <div className="space-y-1.5">
+            <Label className={FIELD_LABEL}>Competência</Label>
+            <MonthPicker
+              value={{
+                year: Number(effectiveCompetence.slice(0, 4)),
+                month: Number(effectiveCompetence.slice(5, 7)) - 1,
+              }}
+              onChange={({ year, month }) => {
+                const key = `${year}-${String(month + 1).padStart(2, "0")}`;
+                setCompetence(key === dateMonth ? null : key);
+              }}
+              className={cn(FIELD_INPUT, "bg-white")}
+            />
+          </div>
+        </div>
+        <p className="-mt-2 text-[11.5px] text-ink-faint">
+          {effectiveCompetence === dateMonth ? (
+            isPending ? "Competência segue o vencimento." : "Competência segue a data."
+          ) : (
+            <>
+              {competenciaLabel(effectiveCompetence)} · diferente {isPending ? "do vencimento" : "da data"}.{" "}
+              <button
+                type="button"
+                onClick={() => setCompetence(null)}
+                className="font-semibold text-primary hover:underline"
+              >
+                {isPending ? "Seguir o vencimento" : "Seguir a data"}
+              </button>
+            </>
+          )}
+        </p>
+
+        <div className="space-y-1.5">
+          <Label className={FIELD_LABEL}>
+            Forma de pagamento <span className="font-semibold normal-case tracking-normal">(opcional)</span>
+          </Label>
+          <Segmented
+            label="Forma de pagamento"
+            value={payMethod ?? ""}
+            onChange={(v) => setPayMethod(v === payMethod ? undefined : (v as PayMethod))}
+            options={PAY_METHODS.map((m) => ({ value: m, label: PAY_METHOD_LABELS[m] }))}
+          />
+          {isPending && !payMethod && (
+            <p className="text-[11.5px] text-ink-faint">Se ainda não souber, escolha ao marcar como pago.</p>
+          )}
         </div>
 
         <div className="space-y-1.5">
@@ -326,10 +450,12 @@ function LinkedTxView({
   storeId,
   tx,
   stockItemNames,
+  onClose,
 }: {
   storeId: string;
   tx: FinanceTx;
   stockItemNames: Record<string, string>;
+  onClose: () => void;
 }) {
   const isStock = tx.source === "stock";
   const isCommission = tx.source === "commission";
@@ -354,9 +480,9 @@ function LinkedTxView({
       ? `Estoque · entrada de ${dayMonth(tx.date)}`
       : `Pedidos · ${dayMonth(tx.date)}`;
   const calloutText = isCommission
-    ? "O pagamento é registrado em Comissões, no Financeiro. Para desfazer, use o botão por lá."
+    ? "Para mudar o valor, desfaça o pagamento em Comissões. A data pode ser ajustada aqui."
     : isStock
-      ? "Para alterar valor ou data, edite a entrada de estoque. A movimentação é atualizada junto."
+      ? "Se a compra foi lançada no dia errado, ajuste a data. O valor continua o da entrada."
       : "Para alterar valor ou data, edite o pedido. A movimentação é atualizada junto.";
 
   return (
@@ -379,6 +505,8 @@ function LinkedTxView({
           <span className="mt-0.5 block text-ink-faint text-wrap-pretty">{calloutText}</span>
         </span>
       </div>
+
+      {(isCommission || isStock) && <LinkedDateField storeId={storeId} tx={tx} onSaved={onClose} />}
 
       <div className="space-y-2">
         <Label className={FIELD_LABEL}>Origem</Label>
@@ -409,6 +537,76 @@ function LinkedTxView({
           </span>
         )}
       </div>
+    </div>
+  );
+}
+
+/** "Ajustar data" on a commission payout or legacy stock row — the only editable field. */
+function LinkedDateField({ storeId, tx, onSaved }: { storeId: string; tx: FinanceTx; onSaved: () => void }) {
+  const [editing, setEditing] = useState(false);
+  const [date, setDate] = useState(() => isoToDateInput(tx.date));
+  const [pending, startTransition] = useTransition();
+
+  function save() {
+    startTransition(async () => {
+      const result = await updateLinkedTxDateAction(
+        storeId,
+        tx.id,
+        new Date(`${date}T12:00:00Z`).toISOString(),
+      );
+      if (result.ok) {
+        toast.success("Data ajustada.");
+        // The row may leave the month being listed — close rather than show a stale sheet.
+        onSaved();
+      } else {
+        toast.error(result.error);
+      }
+    });
+  }
+
+  return (
+    <div className="space-y-1.5">
+      <Label className={FIELD_LABEL} htmlFor="linked-date">Data</Label>
+      {editing ? (
+        <>
+          <div className="flex gap-2">
+            <Input
+              id="linked-date"
+              type="date"
+              value={date}
+              onChange={(e) => setDate(e.target.value)}
+              className={cn(FIELD_INPUT, "flex-1")}
+            />
+            <Button
+              variant="outline"
+              onClick={() => {
+                setDate(isoToDateInput(tx.date));
+                setEditing(false);
+              }}
+              disabled={pending}
+              className="h-11 rounded-[11px] border-[#DDE7D8] px-3.5 text-[13px] font-semibold text-ink-soft"
+            >
+              Cancelar
+            </Button>
+            <Button onClick={save} disabled={pending || !date} className="h-11 rounded-[11px] px-4 text-[13px] font-semibold">
+              {pending && <Loader2 className="size-4 animate-spin" />}
+              Salvar data
+            </Button>
+          </div>
+          <p className="text-[11.5px] text-ink-faint">Muda só o dia em que a saída entra no caixa.</p>
+        </>
+      ) : (
+        <div className="flex h-11 items-center gap-3 rounded-[11px] border border-[#DDE7D8] px-3.5">
+          <span id="linked-date" className="flex-1 text-[14px] font-medium text-ink">{formatDate(tx.date)}</span>
+          <button
+            type="button"
+            onClick={() => setEditing(true)}
+            className="text-[13px] font-bold text-primary hover:underline"
+          >
+            Ajustar data
+          </button>
+        </div>
+      )}
     </div>
   );
 }

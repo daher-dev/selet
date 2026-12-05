@@ -3,7 +3,15 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { requireAccess } from "@/lib/access";
-import { createManualTx, deleteManualTx, getTxCategory, updateManualTx } from "@/data/finance";
+import {
+  createManualTx,
+  deleteManualTx,
+  getTxCategory,
+  settleTx,
+  updateLinkedTxDate,
+  updateManualTx,
+} from "@/data/finance";
+import { PAY_METHODS, type PayMethod } from "@/lib/types";
 import { getFinanceSettings } from "@/data/settings";
 import type { ActionResult } from "./products";
 
@@ -15,7 +23,12 @@ const manualTxSchema = z.object({
   direction: z.enum(["in", "out"]),
   date: z.iso.datetime({ offset: true }),
   note: z.string().trim().max(500).optional(),
+  competence: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, "Competência inválida.").optional(),
+  pending: z.boolean().optional(),
+  payMethod: z.enum(PAY_METHODS).optional(),
 });
+
+const dateSchema = z.iso.datetime({ offset: true });
 
 export type ManualTxFormInput = z.input<typeof manualTxSchema>;
 
@@ -87,5 +100,39 @@ export async function deleteManualTxAction(
     revalidatePath(`/painel/${storeId}/financeiro`);
     revalidatePath(`/painel/${storeId}/financeiro/movimentacoes`);
     revalidatePath(`/painel/${storeId}`);
+  });
+}
+
+function revalidateFinance(storeId: string) {
+  revalidatePath(`/painel/${storeId}/financeiro`);
+  revalidatePath(`/painel/${storeId}/financeiro/movimentacoes`);
+  revalidatePath(`/painel/${storeId}`);
+}
+
+/** "Marcar como pago/recebido" on a conta a pagar/receber. */
+export async function settleTxAction(
+  storeId: string,
+  txId: string,
+  input: { date: string; payMethod?: PayMethod },
+): Promise<ActionResult> {
+  return run(async () => {
+    await requireAccess(storeId, "financeiro");
+    const date = dateSchema.parse(input.date);
+    const payMethod = input.payMethod ? z.enum(PAY_METHODS).parse(input.payMethod) : undefined;
+    await settleTx(storeId, txId, { date, payMethod });
+    revalidateFinance(storeId);
+  });
+}
+
+/** "Ajustar data" on a commission payout or a legacy stock row. */
+export async function updateLinkedTxDateAction(
+  storeId: string,
+  txId: string,
+  date: string,
+): Promise<ActionResult> {
+  return run(async () => {
+    await requireAccess(storeId, "financeiro");
+    await updateLinkedTxDate(storeId, txId, dateSchema.parse(date));
+    revalidateFinance(storeId);
   });
 }

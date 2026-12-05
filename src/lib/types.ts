@@ -544,7 +544,12 @@ export interface FinanceTx {
   /** The stock item this purchase mirrors — set only when source === "stock". */
   stockItemId?: string;
   payMethod?: PayMethod;
+  /** Cash date: when the money moved (the vencimento while `pending`). */
   date: string;
+  /** Competência "YYYY-MM" when it differs from the month of `date`. Manual entries only. */
+  competence?: string;
+  /** Conta a pagar/receber not settled yet — out of the cash totals. Manual entries only. */
+  pending?: true;
   /** Observação — free text, manual entries only. */
   note?: string;
   /**

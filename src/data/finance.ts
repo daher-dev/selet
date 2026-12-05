@@ -2,7 +2,7 @@ import "server-only";
 
 import { Timestamp } from "firebase-admin/firestore";
 import { getDb } from "@/lib/firebase-admin";
-import type { FinanceTx } from "@/lib/types";
+import type { FinanceTx, PayMethod } from "@/lib/types";
 import {
   monthKey,
   readSummaryTx,
@@ -31,6 +31,8 @@ function toTx(id: string, d: FirebaseFirestore.DocumentData): FinanceTx {
     stockItemId: d.stockItemId ?? undefined,
     payMethod: d.payMethod ?? undefined,
     date: d.date?.toDate().toISOString() ?? "",
+    competence: d.competence ?? undefined,
+    pending: d.pending === true ? true : undefined,
     note: d.note ?? undefined,
     createdBy: d.createdBy ?? undefined,
   };
@@ -59,8 +61,41 @@ export interface ManualTxInput {
   category: string;
   amount: number; // centavos, positive
   direction: "in" | "out";
-  date: string; // ISO
+  date: string; // ISO — the vencimento while pending, the payment date once paid
   note?: string;
+  /** "YYYY-MM"; omitted = the month of `date`. */
+  competence?: string;
+  /** Conta a pagar/receber: kept out of the cash summary until settled. */
+  pending?: boolean;
+  payMethod?: PayMethod;
+}
+
+/** Adds (sign 1) or removes (sign -1) a non-pending entry's amount to its cash month. */
+function applyCash(
+  summary: Parameters<typeof summaryFinance>[0],
+  e: { date?: Timestamp | null; direction: "in" | "out"; amount?: number; pending?: boolean },
+  sign: 1 | -1,
+) {
+  if (e.pending || !e.date) return;
+  summaryFinance(summary, {
+    mk: monthKey(e.date.toDate()),
+    direction: e.direction,
+    amount: sign * (e.amount ?? 0),
+  });
+}
+
+function manualFields(input: ManualTxInput, date: Timestamp) {
+  return {
+    label: input.label,
+    category: input.category,
+    amount: input.amount,
+    direction: input.direction,
+    date,
+    note: input.note?.trim() || null,
+    competence: input.competence ?? null,
+    pending: input.pending ? true : null,
+    payMethod: input.payMethod ?? null,
+  };
 }
 
 export async function createManualTx(
@@ -73,22 +108,9 @@ export async function createManualTx(
   const date = Timestamp.fromDate(new Date(input.date));
   await db.runTransaction(async (tx) => {
     const summary = await readSummaryTx(tx, storeId);
-    summaryFinance(summary, {
-      mk: monthKey(date.toDate()),
-      direction: input.direction,
-      amount: input.amount,
-    });
+    applyCash(summary, { ...input, date }, 1);
     writeSummaryTx(tx, storeId, summary);
-    tx.set(ref, {
-      label: input.label,
-      category: input.category,
-      amount: input.amount,
-      direction: input.direction,
-      source: "manual",
-      date,
-      note: input.note?.trim() || null,
-      createdBy: by ?? "sistema",
-    });
+    tx.set(ref, { ...manualFields(input, date), source: "manual", createdBy: by ?? "sistema" });
   });
   return ref.id;
 }
@@ -110,14 +132,8 @@ export async function deleteManualTx(
       );
     }
     const summary = await readSummaryTx(tx, storeId);
-    if (d.date) {
-      summaryFinance(summary, {
-        mk: monthKey((d.date as Timestamp).toDate()),
-        direction: d.direction,
-        amount: -(d.amount ?? 0),
-      });
-      writeSummaryTx(tx, storeId, summary);
-    }
+    applyCash(summary, d as Parameters<typeof applyCash>[1], -1);
+    writeSummaryTx(tx, storeId, summary);
     tx.delete(ref);
   });
 }
@@ -148,27 +164,73 @@ export async function updateManualTx(
       );
     }
     const summary = await readSummaryTx(tx, storeId);
-    if (d.date) {
-      summaryFinance(summary, {
-        mk: monthKey((d.date as Timestamp).toDate()),
-        direction: d.direction,
-        amount: -(d.amount ?? 0),
-      });
-    }
-    summaryFinance(summary, {
-      mk: monthKey(newDate.toDate()),
-      direction: input.direction,
-      amount: input.amount,
-    });
+    applyCash(summary, d as Parameters<typeof applyCash>[1], -1);
+    applyCash(summary, { ...input, date: newDate }, 1);
+    writeSummaryTx(tx, storeId, summary);
+    tx.update(ref, manualFields(input, newDate));
+  });
+}
+
+
+/** Settles a conta a pagar/receber: it enters the cash summary on the payment date. */
+export async function settleTx(
+  storeId: string,
+  txId: string,
+  input: { date: string; payMethod?: PayMethod },
+): Promise<void> {
+  const db = getDb();
+  const ref = financeCol(storeId).doc(txId);
+  const date = Timestamp.fromDate(new Date(input.date));
+  await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) throw new Error("Lançamento não encontrado.");
+    const d = snap.data()!;
+    if (d.pending !== true) throw new Error("Este lançamento já está pago.");
+    const summary = await readSummaryTx(tx, storeId);
+    applyCash(summary, { direction: d.direction, amount: d.amount, date }, 1);
     writeSummaryTx(tx, storeId, summary);
     tx.update(ref, {
-      label: input.label,
-      category: input.category,
-      amount: input.amount,
-      direction: input.direction,
-      date: newDate,
-      note: input.note?.trim() || null,
+      pending: null,
+      date,
+      // The vencimento month stays the competência unless one was set.
+      competence: d.competence ?? monthKey((d.date as Timestamp).toDate()),
+      ...(input.payMethod ? { payMethod: input.payMethod } : {}),
     });
   });
 }
 
+/**
+ * Moves the date of a linked row that has no other date owner: legacy stock
+ * purchases (moved between cash months) and commission payouts (skipped by
+ * the summary; the payment's paidAt follows). Order mirrors stay locked —
+ * commission months are derived from their dates.
+ */
+export async function updateLinkedTxDate(
+  storeId: string,
+  txId: string,
+  isoDate: string,
+): Promise<void> {
+  const db = getDb();
+  const ref = financeCol(storeId).doc(txId);
+  const date = Timestamp.fromDate(new Date(isoDate));
+  await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) throw new Error("Lançamento não encontrado.");
+    const d = snap.data()!;
+    if (d.source === "stock") {
+      const summary = await readSummaryTx(tx, storeId);
+      applyCash(summary, d as Parameters<typeof applyCash>[1], -1);
+      applyCash(summary, { direction: d.direction, amount: d.amount, date }, 1);
+      writeSummaryTx(tx, storeId, summary);
+    } else if (d.source === "commission") {
+      const paymentId = txId.replace(/^commission-/, "");
+      tx.update(
+        getDb().collection("stores").doc(storeId).collection("commissionPayments").doc(paymentId),
+        { paidAt: date },
+      );
+    } else {
+      throw new Error("A data deste lançamento é controlada pela sua origem.");
+    }
+    tx.update(ref, { date });
+  });
+}

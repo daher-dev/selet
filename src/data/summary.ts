@@ -163,7 +163,7 @@ export async function computeSummary(storeId: string): Promise<SummaryData> {
         amount: d.amount ?? 0,
         date: d.date?.toDate() ?? new Date(0),
         commission: d.commission?.amount,
-        skip: d.source === "commission",
+        skip: d.source === "commission" || d.pending === true,
       };
     }),
     stock: stockSnap.docs.map((doc) => {

@@ -32,7 +32,32 @@ describe("monthBreakdown", () => {
       insumos: 1500,
       operacao: 4200,
       comissoes: 0,
+      previstoIn: 0,
+      previstoOut: 0,
     });
+  });
+});
+
+describe("monthBreakdown — caixa vs competência", () => {
+  const txs = [
+    // August rent paid in July: caixa July, competência August.
+    tx({ direction: "out", category: "aluguel", amount: 4200, date: "2026-07-25T12:00:00Z", competence: "2026-08" }),
+    // July power bill still pending, due in August.
+    tx({ direction: "out", category: "luz", amount: 600, date: "2026-08-05T12:00:00Z", competence: "2026-07", pending: true }),
+    // Pending receivable, due in July, no explicit competência.
+    tx({ amount: 850, date: "2026-07-28T12:00:00Z", pending: true }),
+  ];
+
+  it("caixa groups by date, leaves pending out of totals, and counts them as previsto on the vencimento month", () => {
+    const m = monthBreakdown(txs);
+    expect(m.get("2026-07")).toMatchObject({ in: 0, out: 4200, previstoIn: 850, previstoOut: 0 });
+    expect(m.get("2026-08")).toMatchObject({ in: 0, out: 0, previstoOut: 600 });
+  });
+
+  it("competência groups by competence (fallback: date month) and includes pending", () => {
+    const m = monthBreakdown(txs, "competencia");
+    expect(m.get("2026-07")).toMatchObject({ in: 850, out: 600 });
+    expect(m.get("2026-08")).toMatchObject({ out: 4200, previstoOut: 600 });
   });
 });
 

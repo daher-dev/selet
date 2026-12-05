@@ -18,7 +18,12 @@ export interface MonthBreakdown {
   operacao: number;
   /** seller commissions accrued by the month's paid orders (also counted in `out`) */
   comissoes: number;
+  /** pending contas a receber / a pagar whose vencimento falls in the month (never in `in`/`out` of caixa) */
+  previstoIn: number;
+  previstoOut: number;
 }
+
+export type BreakdownMode = "caixa" | "competencia";
 
 /**
  * Groups transactions by competência month. Entradas split by origin: order
@@ -28,17 +33,38 @@ export interface MonthBreakdown {
  * Seller commissions are accrued by the order mirror that earned them and count
  * as a third Saída (Comissões); the later payout rows (source "commission") are
  * informational and skipped so the same money is never counted twice.
+ *
+ * Caixa (default) groups by the cash `date` and leaves pending contas out;
+ * Competência groups by `competence` (fallback: month of `date`) and counts
+ * pending contas too. Either way pending ones also feed `previsto*` of their
+ * vencimento month.
  */
-export function monthBreakdown(txs: FinanceTx[]): Map<string, MonthBreakdown> {
+export function monthBreakdown(
+  txs: FinanceTx[],
+  mode: BreakdownMode = "caixa",
+): Map<string, MonthBreakdown> {
   const map = new Map<string, MonthBreakdown>();
-  for (const tx of txs) {
-    if (!tx.date || tx.source === "commission") continue;
-    const key = monthKeyOf(tx.date);
+  const at = (key: string) => {
     let b = map.get(key);
     if (!b) {
-      b = { in: 0, out: 0, consumo: 0, revenda: 0, outrasEntradas: 0, insumos: 0, operacao: 0, comissoes: 0 };
+      b = {
+        in: 0, out: 0, consumo: 0, revenda: 0, outrasEntradas: 0, insumos: 0, operacao: 0,
+        comissoes: 0, previstoIn: 0, previstoOut: 0,
+      };
       map.set(key, b);
     }
+    return b;
+  };
+  for (const tx of txs) {
+    if (!tx.date || tx.source === "commission") continue;
+    if (tx.pending) {
+      const p = at(monthKeyOf(tx.date));
+      if (tx.direction === "in") p.previstoIn += tx.amount;
+      else p.previstoOut += tx.amount;
+      // Caixa: money that hasn't moved stays out; Competência: it's part of the month's result.
+      if (mode === "caixa") continue;
+    }
+    const b = at(mode === "competencia" ? (tx.competence ?? monthKeyOf(tx.date)) : monthKeyOf(tx.date));
     if (tx.direction === "in") {
       b.in += tx.amount;
       if (tx.source === "order") {

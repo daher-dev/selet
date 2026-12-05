@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   ArrowDown,
   ArrowLeftRight,
@@ -38,7 +39,8 @@ import {
   txShortMeta,
 } from "./finance-shared";
 import { TxAmount, TxIcon } from "./tx-visuals";
-import { monthBreakdown, type MonthBreakdown } from "./finance-breakdown";
+import { monthBreakdown, type BreakdownMode, type MonthBreakdown } from "./finance-breakdown";
+import { PendingSection } from "./pending-section";
 import { useCategoryLabels } from "@/components/finance-settings-context";
 
 interface FinanceiroClientProps {
@@ -129,7 +131,48 @@ function FlowColumn({
   );
 }
 
-function Hero({ b, net, isNegative }: { b: MonthBreakdown; net: number; isNegative: boolean }) {
+/** Caixa | Competência switch (design financeiro-1a/1b), on the hero's colored ground. */
+function ModeSwitch({ mode, onChange }: { mode: BreakdownMode; onChange: (m: BreakdownMode) => void }) {
+  return (
+    <div role="group" aria-label="Visão" className="relative flex gap-0.5 rounded-[10px] bg-white/15 p-0.5">
+      {(
+        [
+          { value: "caixa", label: "Caixa" },
+          { value: "competencia", label: "Competência" },
+        ] as const
+      ).map((opt) => (
+        <button
+          key={opt.value}
+          type="button"
+          aria-pressed={mode === opt.value}
+          onClick={() => onChange(opt.value)}
+          className={cn(
+            "h-7 rounded-lg px-2.5 text-[12px] transition-colors",
+            mode === opt.value ? "bg-white font-bold text-ink" : "font-semibold text-white/85 hover:text-white",
+          )}
+        >
+          {opt.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function Hero({
+  b,
+  net,
+  isNegative,
+  mode,
+  onModeChange,
+  monthName,
+}: {
+  b: MonthBreakdown;
+  net: number;
+  isNegative: boolean;
+  mode: BreakdownMode;
+  onModeChange: (m: BreakdownMode) => void;
+  monthName: string;
+}) {
   return (
     <div
       className={cn(
@@ -142,7 +185,12 @@ function Hero({ b, net, isNegative }: { b: MonthBreakdown; net: number; isNegati
         className="pointer-events-none absolute -top-6 -right-3.5 size-[190px] opacity-10"
         strokeWidth={1.4}
       />
-      <span className="relative text-[12.5px] font-semibold text-white/85">Líquido do mês</span>
+      <div className="relative flex items-center justify-between gap-3">
+        <span className="text-[12.5px] font-semibold text-white/85">
+          {mode === "caixa" ? "Líquido do mês" : "Resultado do mês"}
+        </span>
+        <ModeSwitch mode={mode} onChange={onModeChange} />
+      </div>
       <p
         className={cn(
           "tabular relative mt-1.5 text-[36px] leading-none font-bold tracking-[-0.6px] min-[820px]:text-[44px]",
@@ -152,6 +200,11 @@ function Hero({ b, net, isNegative }: { b: MonthBreakdown; net: number; isNegati
         {isNegative ? "− " : ""}
         {formatBRL(Math.abs(net))}
       </p>
+      <span className="relative mt-1.5 block text-[12px] text-white/75">
+        {mode === "caixa"
+          ? `Dinheiro que entrou e saiu em ${monthName.toLowerCase()}`
+          : `O que é de ${monthName.toLowerCase()}, pago ou não, pelo mês de competência`}
+      </span>
       {/* Top-aligned so Entradas/Saídas headers line up even when one side
           has an extra legend row ("Outras"). */}
       <div className="relative mt-4 flex flex-col gap-4 border-t border-white/15 pt-3.5 min-[820px]:flex-row min-[820px]:items-start min-[820px]:gap-0">
@@ -190,12 +243,15 @@ export function FinanceiroClient({
 }: FinanceiroClientProps) {
   const categoryLabels = useCategoryLabels();
   const [formOpen, setFormOpen] = useState(false);
+  const [editingTx, setEditingTx] = useState<FinanceTx | null>(null);
+  const [mode, setMode] = useState<BreakdownMode>("caixa");
+  const router = useRouter();
 
   const currentMonthKey = getCurrentMonthKey();
 
   // Group every transaction into its competência month, with the
   // Consumo/Revenda and Insumos/Operação splits.
-  const monthData = useMemo(() => monthBreakdown(transactions), [transactions]);
+  const monthData = useMemo(() => monthBreakdown(transactions, mode), [transactions, mode]);
 
   // Selectable months: every month with activity, plus the current one, made
   // contiguous so prev/next steps through empty months gracefully.
@@ -225,7 +281,7 @@ export function FinanceiroClient({
     if (!isNegative) return null;
     let max: FinanceTx | null = null;
     for (const tx of transactions) {
-      if (tx.direction !== "out" || !tx.date) continue;
+      if (tx.direction !== "out" || !tx.date || tx.pending) continue;
       if (monthKeyOf(tx.date) !== selectedKey) continue;
       if (!max || tx.amount > max.amount) max = tx;
     }
@@ -234,7 +290,17 @@ export function FinanceiroClient({
 
   // The header's primary action opens the same manual-lançamento sheet,
   // defaulted to "Saída" (design top-bar "Nova despesa").
-  usePageAction({ label: "Nova despesa", onClick: () => setFormOpen(true) });
+  usePageAction({
+    label: "Nova despesa",
+    onClick: () => {
+      setEditingTx(null);
+      setFormOpen(true);
+    },
+    secondary: {
+      label: "Fechamento de caixa",
+      onClick: () => router.push(`/painel/${storeId}/financeiro/caixa`),
+    },
+  });
 
   // "A receber" is pinned to the CURRENT month regardless of the competência
   // being viewed.
@@ -247,7 +313,7 @@ export function FinanceiroClient({
   const recentTxs = useMemo(
     () =>
       transactions
-        .filter((tx) => tx.date && monthKeyOf(tx.date) === selectedKey)
+        .filter((tx) => tx.date && !tx.pending && monthKeyOf(tx.date) === selectedKey)
         .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
         .slice(0, 6),
     [transactions, selectedKey],
@@ -295,10 +361,24 @@ export function FinanceiroClient({
         </div>
 
         {hasMovement ? (
-          <Hero b={selected} net={net} isNegative={isNegative} />
+          <Hero
+            b={selected}
+            net={net}
+            isNegative={isNegative}
+            mode={mode}
+            onModeChange={setMode}
+            monthName={selectedMonthName}
+          />
         ) : (
           <div className="rounded-2xl border border-dashed border-border bg-card px-5.5 py-6.5">
-            <span className="block text-[12.5px] text-ink-faint">Líquido do mês</span>
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-[12.5px] text-ink-faint">
+                {mode === "caixa" ? "Líquido do mês" : "Resultado do mês"}
+              </span>
+              <span className="rounded-[10px] bg-ink-faint/40">
+                <ModeSwitch mode={mode} onChange={setMode} />
+              </span>
+            </div>
             <p className="tabular mt-1.5 text-[44px] leading-none font-semibold tracking-[-0.6px] text-ink-faint">
               {formatBRL(0)}
             </p>
@@ -308,10 +388,32 @@ export function FinanceiroClient({
                 : "Nenhum lançamento neste mês."}
             </span>
             <div className="mt-5">
-              <Button onClick={() => setFormOpen(true)} className="rounded-[11px] font-semibold">
+              <Button
+                onClick={() => {
+                  setEditingTx(null);
+                  setFormOpen(true);
+                }}
+                className="rounded-[11px] font-semibold"
+              >
                 Lançar despesa
               </Button>
             </div>
+          </div>
+        )}
+
+        {/* Previsto — the month's contas still pending (by vencimento). */}
+        {(selected.previstoIn > 0 || selected.previstoOut > 0) && (
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-1 rounded-[14px] border border-[#E1EADC] bg-card px-4 py-3 text-[12.5px]">
+            <span className="flex-1 font-semibold text-ink-soft">
+              Previsto em {selectedMonthName.toLowerCase()}, ainda pendente
+            </span>
+            <span className="text-ink-faint">
+              a receber{" "}
+              <span className="tabular font-bold text-success">+ {formatBRL(selected.previstoIn)}</span>
+            </span>
+            <span className="text-ink-faint">
+              a pagar <span className="tabular font-bold text-amber">− {formatBRL(selected.previstoOut)}</span>
+            </span>
           </div>
         )}
 
@@ -360,6 +462,15 @@ export function FinanceiroClient({
           </div>
         )}
       </div>
+
+      <PendingSection
+        storeId={storeId}
+        transactions={transactions}
+        onOpen={(tx) => {
+          setEditingTx(tx);
+          setFormOpen(true);
+        }}
+      />
 
       <CommissionsSection
         storeId={storeId}
@@ -438,7 +549,12 @@ export function FinanceiroClient({
         )}
       </TintedCard>
 
-      <ManualTxSheet storeId={storeId} open={formOpen} onOpenChange={setFormOpen} />
+      <ManualTxSheet
+        storeId={storeId}
+        open={formOpen}
+        onOpenChange={setFormOpen}
+        editingTx={editingTx}
+      />
     </>
   );
 }
@@ -452,4 +568,6 @@ const EMPTY: MonthBreakdown = {
   insumos: 0,
   operacao: 0,
   comissoes: 0,
+  previstoIn: 0,
+  previstoOut: 0,
 };
