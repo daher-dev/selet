@@ -34,11 +34,11 @@ type SalesPoint = Pick<MonthPoint, "key" | "label" | "title" | "sales" | "mom" |
 export type Unit = "month" | PeriodUnit;
 
 /** Tooltip title: the weekly range, or the month name. */
-function pointTitle(p: { key: string; title?: string }): string {
+export function pointTitle(p: { key: string; title?: string }): string {
   return p.title ?? monthTitle(p.key);
 }
 
-const UNIT = {
+export const UNIT = {
   month: { delta: "MoM", prev: "vs. mês anterior", per: "por mês", adj: "mensais" },
   week: { delta: "WoW", prev: "vs. semana anterior", per: "por semana", adj: "semanais" },
   day: { delta: "DoD", prev: "vs. dia anterior", per: "por dia", adj: "diários" },

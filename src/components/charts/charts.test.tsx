@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { MonthPoint } from "@/lib/dashboard-core";
 import { ChannelStackChart, CustomerSplitChart, MonthlySalesChart } from "./evolution-charts";
 import { EntradaSaidaChart, TicketChart } from "./finance-charts";
+import { EvolutionTable } from "./evolution-table";
 
 function month(key: string, over: Partial<MonthPoint> = {}): MonthPoint {
   return {
@@ -248,5 +249,41 @@ describe("legend toggles", () => {
     expect(seriesRects(container, "ticket").length).toBeGreaterThan(0);
     await user.hover(columns(container)[1]);
     expect(screen.getByRole("tooltip")).toHaveTextContent(/Ticket médio.*208,33/);
+  });
+});
+
+describe("EvolutionTable", () => {
+  const rows = () => screen.getAllByRole("row").slice(1);
+  const cells = (row: HTMLElement) => within(row).getAllByRole("cell").map((c) => c.textContent);
+
+  it("lists one row per period, newest first, with every plotted series", () => {
+    render(<EvolutionTable points={months} />);
+    expect(screen.getAllByRole("columnheader").map((h) => h.textContent)).toEqual([
+      "Período", "Faturamento", "Pedidos", "vs. mês anterior",
+      "Instagram", "WhatsApp", "Loja física", "Novos", "Recorrentes",
+    ]);
+    expect(rows().map((r) => r.dataset.key)).toEqual(["2026-03", "2026-02", "2026-01"]);
+    expect(cells(rows()[1])).toEqual([
+      "Fevereiro de 2026", "R$\u00a02.500,00", "12", "+66,7%", "2", "2", "8", "3", "9",
+    ]);
+    expect(cells(rows()[2])[3]).toBe("−12,5%");
+  });
+
+  it("marks the open period as parcial and shows no variation for it", () => {
+    render(<EvolutionTable points={months} />);
+    const [first] = cells(rows()[0]);
+    expect(first).toBe("Março de 2026parcial");
+    expect(cells(rows()[0])[3]).toBe("—");
+  });
+
+  it("uses the period title and unit copy for weeks and days", () => {
+    render(
+      <EvolutionTable
+        unit="day"
+        points={[month("2026-11-30", { title: "seg, 30 nov", sales: 35_300, orderCount: 16, mom: 102.9 })]}
+      />,
+    );
+    expect(screen.getByRole("columnheader", { name: "vs. dia anterior" })).toBeTruthy();
+    expect(cells(rows()[0]).slice(0, 4)).toEqual(["seg, 30 nov", "R$\u00a0353,00", "16", "+102,9%"]);
   });
 });

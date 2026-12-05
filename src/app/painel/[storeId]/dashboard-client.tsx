@@ -6,11 +6,13 @@ import { useRouter } from "next/navigation";
 import {
   ArrowUpRight,
   Cake,
+  ChartColumn,
   ChartPie,
   CircleDollarSign,
   Package,
   ShoppingBag,
   Sparkles,
+  Table2,
   Trophy,
   Users,
   type LucideIcon,
@@ -24,6 +26,7 @@ import {
   MonthlySalesChart,
   type Unit,
 } from "@/components/charts/evolution-charts";
+import { EvolutionTable } from "@/components/charts/evolution-table";
 import { loadPeriodsAction } from "@/actions/dashboard";
 import type { MonthPoint, PeriodUnit, RankedItem } from "@/lib/dashboard-core";
 import type { DashboardView } from "./dashboard-data";
@@ -50,6 +53,7 @@ export function DashboardClient({
 
   // Mensal | Semanal | Diário toggle: weeks/days are loaded on first use.
   const [view_, setView] = useState<Unit>("month");
+  const [asTable, setAsTable] = useState(false);
   const [loaded, setLoaded] = useState<Partial<Record<PeriodUnit, MonthPoint[]>>>({});
   const [loadError, setLoadError] = useState(false);
   const loadPeriod = async (unit: PeriodUnit) => {
@@ -130,7 +134,31 @@ export function DashboardClient({
             <span className="rounded-full bg-[#E2F0DA] px-2.5 py-1 text-[12px] font-bold text-primary">
               {heading.chip}
             </span>
-            <div role="group" aria-label="Período" className="ml-auto flex rounded-full border border-border bg-card p-0.5">
+            <div role="group" aria-label="Exibir como" className="ml-auto flex rounded-full border border-border bg-card p-0.5">
+              {(
+                [
+                  [false, "Gráfico", ChartColumn],
+                  [true, "Tabela", Table2],
+                ] as const
+              ).map(([table, label, Icon]) => (
+                <button
+                  key={label}
+                  type="button"
+                  aria-pressed={asTable === table}
+                  aria-label={label}
+                  title={label}
+                  onClick={() => setAsTable(table)}
+                  className={cn(
+                    "flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-bold transition-colors focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none",
+                    asTable === table ? "bg-primary text-primary-foreground" : "text-ink-soft hover:bg-wash",
+                  )}
+                >
+                  <Icon className="size-3.5" strokeWidth={2.2} aria-hidden />
+                  <span className="hidden sm:inline">{label}</span>
+                </button>
+              ))}
+            </div>
+            <div role="group" aria-label="Período" className="flex rounded-full border border-border bg-card p-0.5">
               {(
                 [
                   ["month", "Mensal"],
@@ -153,6 +181,20 @@ export function DashboardClient({
               ))}
             </div>
           </div>
+          {asTable ? (
+            <TintedCard
+              tone="green"
+              icon={Table2}
+              title="Detalhe por período"
+              subtitle="Faturamento, pedidos, canais e acessos · mais recente primeiro"
+              bodyClassName="p-2 lg:p-3"
+            >
+              <Pending on={!series} error={loadError} onRetry={() => void loadPeriod(view_ as PeriodUnit)}>
+                <EvolutionTable points={points} unit={view_} />
+              </Pending>
+            </TintedCard>
+          ) : (
+          <>
           <TintedCard
             tone="green"
             icon={CircleDollarSign}
@@ -176,6 +218,8 @@ export function DashboardClient({
               </Pending>
             </TintedCard>
           </div>
+          </>
+          )}
         </>
       )}
     </>
